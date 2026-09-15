@@ -11,7 +11,7 @@ LookSize 是一个原生 macOS 菜单栏工具。在 Finder 中按空格打开 Q
 
 ## 当前状态
 
-- 版本：0.1.7
+- 版本：0.1.8
 - 最低系统：macOS 13
 - 已构建验证：macOS 15.7.9、Intel x86_64
 - Apple Silicon：arm64 交叉编译通过，`dist/LookSize.app` 当前为 x86_64 + arm64 通用二进制
@@ -32,6 +32,7 @@ LookSize 是一个原生 macOS 菜单栏工具。在 Finder 中按空格打开 Q
 - Quick Look 移动期间以 30 Hz 跟随，缩放后重新锚定系统文件名。
 - 仅在 Finder 位于前台时允许显示；关闭预览或切换应用后立即移除且不会被残留窗口重新触发。
 - 菜单栏可暂停监控、查看权限和当前文件。
+- 可通过菜单栏“登录时启动”开关管理 macOS 原生登录项，在登录 Mac 后自动运行。
 - 自动检测辅助功能与 Finder 自动化授权状态，并提供“授权诊断与修复”入口。
 - 读取桌面、文稿、下载、网络磁盘或移动磁盘时，显示对应的系统文件访问用途说明。
 
@@ -63,8 +64,8 @@ UNIVERSAL=1 ./scripts/build-app.sh
 脚本默认重新构建 Intel + Apple Silicon 通用 App，并生成：
 
 ```text
-dist/LookSize-0.1.7-universal.dmg
-dist/LookSize-0.1.7-universal.dmg.sha256
+dist/LookSize-0.1.8-universal.dmg
+dist/LookSize-0.1.8-universal.dmg.sha256
 ```
 
 安装步骤：
@@ -141,6 +142,16 @@ REBUILD=1 UNIVERSAL=0 ./scripts/install.sh
 3. 确认菜单显示“Finder 自动化权限：已授权”。
 4. 在 Finder 中单选图片或视频。
 5. 按空格打开 Quick Look。
+
+### 登录时启动
+
+建议先将应用安装到 `/Applications/LookSize.app`，再从该位置启动。
+
+- 点击菜单栏尺子图标，选择“登录时启动”；勾选表示已启用，再次点击可关闭。
+- 若显示“需要系统批准”，点击该项可打开系统登录项设置，也可撤销注册。
+- 在 `系统设置 → 通用 → 登录项`（部分系统版本为“登录项与扩展”）更改后，再次打开菜单会读取最新状态。
+- 应用不会在首次运行时自动开启此功能；只有主动开启后，才会在后续登录时启动，不是在登录前运行系统服务。
+- 关闭登录时启动不影响当前运行；退出 LookSize 也不会自动关闭登录时启动。
 
 ## 命令行验证媒体元数据
 
@@ -238,7 +249,16 @@ swift test
 ./dist/bin/looksize-inspect --quicklook-window
 ```
 
+登录项手动验收（需使用打包后的 `.app`）：
+
+1. 开启“登录时启动”，确认菜单出现勾选，并在系统登录项中检查 LookSize。
+2. 如系统要求批准，确认菜单显示“需要系统批准”，可打开设置或撤销注册。
+3. 在系统设置中关闭 LookSize 登录项，重新打开应用菜单确认状态同步。
+4. 重新启用并获批后，注销再登录，确认菜单栏出现 LookSize；关闭该功能后再次验证不自动启动。验证时取消系统“再次登录时重新打开窗口”，避免会话恢复影响结果。
+
 ## 卸载
+
+建议先在菜单栏关闭“登录时启动”，再执行卸载：
 
 ```bash
 ./scripts/uninstall.sh

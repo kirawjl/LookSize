@@ -1,5 +1,6 @@
 import AppKit
 import LookSizeCore
+import ServiceManagement
 
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let monitor = QuickLookMonitor()
@@ -11,6 +12,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var monitorStateItem: NSMenuItem!
     private var currentFileItem: NSMenuItem!
     private var toggleItem: NSMenuItem!
+    private var launchAtLoginItem: NSMenuItem!
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
@@ -74,6 +76,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         )
         toggleItem.target = self
         menu.addItem(toggleItem)
+
+        launchAtLoginItem = NSMenuItem(
+            title: "登录时启动",
+            action: #selector(toggleLaunchAtLogin),
+            keyEquivalent: ""
+        )
+        launchAtLoginItem.target = self
+        menu.addItem(launchAtLoginItem)
 
         let checkPermissionsItem = NSMenuItem(
             title: "授权诊断与修复…",
@@ -156,6 +166,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         toggleItem.title = monitor.isEnabled ? "暂停监控" : "恢复监控"
         toggleItem.state = monitor.isEnabled ? .on : .off
+        refreshLaunchAtLoginStatus()
 
         let allPermissionsGranted = monitor.permissionGranted
             && monitor.automationPermissionStatus?.isAuthorized == true
@@ -168,6 +179,88 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc private func toggleMonitoring() {
         monitor.setEnabled(!monitor.isEnabled)
         refreshStatus()
+    }
+
+    private func refreshLaunchAtLoginStatus() {
+        // 系统设置也能更改登录项，始终读取系统状态，不用本地偏好伪造开关状态。
+        switch SMAppService.mainApp.status {
+        case .enabled:
+            launchAtLoginItem.title = "登录时启动"
+            launchAtLoginItem.state = .on
+        case .requiresApproval:
+            launchAtLoginItem.title = "登录时启动（需要系统批准）…"
+            launchAtLoginItem.state = .mixed
+        case .notRegistered:
+            launchAtLoginItem.title = "登录时启动"
+            launchAtLoginItem.state = .off
+        case .notFound:
+            launchAtLoginItem.title = "登录时启动（应用不可用）…"
+            launchAtLoginItem.state = .off
+        @unknown default:
+            launchAtLoginItem.title = "登录时启动（状态未知）…"
+            launchAtLoginItem.state = .off
+        }
+    }
+
+    @objc private func toggleLaunchAtLogin() {
+        defer { refreshLaunchAtLoginStatus() }
+
+        do {
+            switch SMAppService.mainApp.status {
+            case .enabled:
+                try SMAppService.mainApp.unregister()
+            case .notRegistered:
+                try SMAppService.mainApp.register()
+                if SMAppService.mainApp.status == .requiresApproval {
+                    showLaunchAtLoginApproval()
+                }
+            case .requiresApproval:
+                // 等待批准不等于已开启；允许前往设置批准，也允许撤销注册。
+                showLaunchAtLoginApproval()
+            case .notFound:
+                showLaunchAtLoginError("请将 LookSize.app 安装到“应用程序”文件夹，从该位置启动后重试。")
+            @unknown default:
+                showLaunchAtLoginError("无法识别当前登录项状态，请在系统设置的“登录项”中检查 LookSize。")
+            }
+        } catch {
+            showLaunchAtLoginError(error.localizedDescription)
+        }
+    }
+
+    private func showLaunchAtLoginApproval() {
+        NSApp.activate(ignoringOtherApps: true)
+        let alert = NSAlert()
+        alert.messageText = "登录时启动需要批准"
+        alert.informativeText = "请在系统设置的“登录项”中允许 LookSize。批准后，LookSize 会在你登录 Mac 时自动运行。"
+        alert.addButton(withTitle: "打开登录项设置")
+        alert.addButton(withTitle: "关闭登录时启动")
+        alert.addButton(withTitle: "稍后")
+
+        switch alert.runModal() {
+        case .alertFirstButtonReturn:
+            SMAppService.openSystemSettingsLoginItems()
+        case .alertSecondButtonReturn:
+            do {
+                try SMAppService.mainApp.unregister()
+            } catch {
+                showLaunchAtLoginError(error.localizedDescription)
+            }
+        default:
+            break
+        }
+    }
+
+    private func showLaunchAtLoginError(_ message: String) {
+        NSApp.activate(ignoringOtherApps: true)
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "无法更改登录时启动"
+        alert.informativeText = message
+        alert.addButton(withTitle: "确定")
+        alert.addButton(withTitle: "打开登录项设置")
+        if alert.runModal() == .alertSecondButtonReturn {
+            SMAppService.openSystemSettingsLoginItems()
+        }
     }
 
     private var automationPermissionTitle: String {

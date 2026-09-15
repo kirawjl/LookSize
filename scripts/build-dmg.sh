@@ -57,6 +57,8 @@ LookSize $VERSION 安装说明
    - 自动化 → Finder 权限
 5. 如果覆盖更新后菜单仍显示未授权，请在对应系统权限列表中删除旧 LookSize，
    再重新打开 /Applications/LookSize.app 并授权。
+6. 如需登录 Mac 后自动运行，在菜单栏勾选“登录时启动”；再次点击可关闭。
+   若显示需要系统批准，请按提示打开系统登录项设置并允许 LookSize。
 
 说明：此免费构建采用临时（Ad Hoc）签名，没有 Apple Developer ID 和公证。
 替换程序后 macOS 可能不会继承旧授权。请仅安装来自可信来源且校验值一致的安装包；
