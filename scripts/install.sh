@@ -12,6 +12,14 @@ else
 fi
 
 codesign --verify --deep --strict "$SOURCE_APP"
+if [ -f "$DESTINATION_APP/Contents/Info.plist" ]; then
+    SOURCE_BUILD="$(/usr/libexec/PlistBuddy -c "Print :CFBundleVersion" "$SOURCE_APP/Contents/Info.plist")"
+    INSTALLED_BUILD="$(/usr/libexec/PlistBuddy -c "Print :CFBundleVersion" "$DESTINATION_APP/Contents/Info.plist")"
+    if [ "$SOURCE_BUILD" -lt "$INSTALLED_BUILD" ]; then
+        echo "本地构建比已安装的版本旧，已停止安装。请先同步项目、重新构建。" >&2
+        exit 1
+    fi
+fi
 pkill -x LookSize 2>/dev/null || true
 sleep 1
 

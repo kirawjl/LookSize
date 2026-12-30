@@ -55,7 +55,7 @@ public final class QuickLookWindowScanner {
 
     private var cachedWindowID: CGWindowID?
     private var cachedOwnerPID: pid_t = 0
-    private var cachedTitle: String?
+    private var cachedAXWindow: AXUIElement?
 
     public init() {}
 
@@ -88,7 +88,37 @@ public final class QuickLookWindowScanner {
     public func reset() {
         cachedWindowID = nil
         cachedOwnerPID = 0
-        cachedTitle = nil
+        cachedAXWindow = nil
+    }
+
+    // 窗口 ID 在切换预览时常保持不变。读取当前标题栏的静态文字，避免沿用旧标题。
+    public func previewTitle(in snapshot: QuickLookWindowSnapshot, candidates: [URL]) -> String? {
+        guard let window = cachedAXWindow else { return snapshot.title }
+        if let title = copyStringAttribute(window, kAXTitleAttribute as CFString),
+           !Self.localizedFinderQuickLookTitles.contains(title), !title.isEmpty {
+            return title
+        }
+        if candidates.count > 1,
+           let position = copyPointAttribute(window, kAXPositionAttribute as CFString) {
+            var budget = 40
+            func match(_ element: AXUIElement, depth: Int) -> String? {
+                guard budget > 0, depth <= 4 else { return nil }
+                budget -= 1
+                if let point = copyPointAttribute(element, kAXPositionAttribute as CFString),
+                   point.y > position.y + 56 { return nil }
+                let role = copyStringAttribute(element, kAXRoleAttribute as CFString)
+                if role == kAXStaticTextRole as String,
+                   let value = copyStringAttribute(element, kAXValueAttribute as CFString)
+                    ?? copyStringAttribute(element, kAXTitleAttribute as CFString),
+                   PreviewSelection.choose(candidates, title: value) != nil { return value }
+                for child in copyElementArrayAttribute(element, kAXChildrenAttribute as CFString) {
+                    if let name = match(child, depth: depth + 1) { return name }
+                }
+                return nil
+            }
+            if let name = match(window, depth: 0) { return name }
+        }
+        return snapshot.title
     }
 
     public func overlayAnchor(
@@ -98,6 +128,7 @@ public final class QuickLookWindowScanner {
         guard AccessibilityPermission.isGranted else { return nil }
 
         let appElement = AXUIElementCreateApplication(snapshot.ownerPID)
+        AXUIElementSetMessagingTimeout(appElement, 0.2)
         let windows = copyElementArrayAttribute(appElement, kAXWindowsAttribute as CFString)
 
         for window in windows {
@@ -191,7 +222,7 @@ public final class QuickLookWindowScanner {
               (window[kCGWindowIsOnscreen as String] as? NSNumber)?.boolValue == true,
               let snapshot = snapshot(
                   fromCoreGraphicsWindow: window,
-                  fallbackTitle: cachedTitle
+                  fallbackTitle: nil
               ),
               snapshot.ownerPID == cachedOwnerPID else {
             return nil
@@ -209,6 +240,7 @@ public final class QuickLookWindowScanner {
 
         for application in applications where !application.isTerminated {
             let appElement = AXUIElementCreateApplication(application.processIdentifier)
+            AXUIElementSetMessagingTimeout(appElement, 0.2)
             let windows = copyElementArrayAttribute(
                 appElement,
                 kAXWindowsAttribute as CFString
@@ -239,6 +271,7 @@ public final class QuickLookWindowScanner {
                     targetQuartzFrame: quartzFrame,
                     fallbackTitle: title
                 ) {
+                    cachedAXWindow = window
                     return matchedWindow
                 }
 
@@ -373,7 +406,6 @@ public final class QuickLookWindowScanner {
     private func cache(_ snapshot: QuickLookWindowSnapshot) {
         cachedWindowID = snapshot.windowID
         cachedOwnerPID = snapshot.ownerPID
-        cachedTitle = snapshot.title
     }
 
     private func appKitFrame(fromTopLeftPosition position: CGPoint, size: CGSize) -> CGRect {

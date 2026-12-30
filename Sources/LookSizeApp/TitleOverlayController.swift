@@ -10,7 +10,6 @@ final class TitleOverlayController {
     private let panel: PassthroughPanel
     private let contentView: NSView
     private let label: NSTextField
-    private let systemTitleFont = NSFont.systemFont(ofSize: 13, weight: .regular)
     private var anchorOffset = CGPoint.zero
     private var placement: Placement = .titleBar
     private(set) var isVisible = false
@@ -41,20 +40,12 @@ final class TitleOverlayController {
         contentView.wantsLayer = true
 
         label = NSTextField(labelWithString: "")
-        label.font = systemTitleFont
         label.alignment = .left
         label.lineBreakMode = .byClipping
         label.maximumNumberOfLines = 1
         label.drawsBackground = false
         label.isBezeled = false
-        label.translatesAutoresizingMaskIntoConstraints = false
-
         contentView.addSubview(label)
-        NSLayoutConstraint.activate([
-            label.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
-            label.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
-            label.centerYAnchor.constraint(equalTo: contentView.centerYAnchor)
-        ])
 
         panel.contentView = contentView
         panel.setAccessibilityElement(false)
@@ -62,123 +53,74 @@ final class TitleOverlayController {
     }
 
     func show(
-        text: String,
-        afterSystemFileName fileName: String,
-        anchor: QuickLookOverlayAnchor?,
-        within quickLookFrame: CGRect
+        text: String, preferences: DisplayPreferences,
+        anchor: QuickLookOverlayAnchor?, within frame: CGRect
     ) {
-        label.stringValue = text
-        updateAnchor(
-            afterSystemFileName: fileName,
-            anchor: anchor,
-            within: quickLookFrame
-        )
-        updateFrame(within: quickLookFrame)
+        let font = NSFont.systemFont(ofSize: CGFloat(preferences.fontSize))
+        label.font = font
+        let naturalWidth = ceil((text as NSString).size(withAttributes: [.font: font]).width) + 2
+        let height = ceil(font.ascender - font.descender + font.leading) + 3
+        let size: CGSize
+        if preferences.position == .automatic, let anchor,
+           anchor.fileNameFrame.maxX + 16 + naturalWidth <= anchor.titleRightBoundary {
+            placement = .titleBar
+            applyTitleBarAppearance()
+            label.maximumNumberOfLines = 1
+            label.lineBreakMode = .byClipping
+            size = CGSize(width: naturalWidth, height: height)
+            anchorOffset = CGPoint(x: anchor.fileNameFrame.maxX - frame.minX + 8,
+                                   y: anchor.fileNameFrame.midY - frame.minY - height / 2)
+        } else {
+            placement = .previewContent
+            applyPreviewContentAppearance()
+            let safeArea = CGRect(x: frame.minX, y: frame.minY, width: frame.width, height: frame.height - 44)
+            let content = anchor?.contentFrame?.intersection(safeArea) ?? safeArea
+            let bounds = content.width >= 170 && content.height >= 90 ? content : safeArea
+            let width = min(bounds.width - 20, naturalWidth + 16)
+            let measured = (text as NSString).boundingRect(
+                with: CGSize(width: width - 16, height: .greatestFiniteMagnitude),
+                options: [.usesLineFragmentOrigin, .usesFontLeading], attributes: [.font: font]
+            )
+            label.maximumNumberOfLines = 0
+            label.lineBreakMode = .byWordWrapping
+            label.preferredMaxLayoutWidth = width - 16
+            size = CGSize(width: width, height: min(bounds.height - 20, max(height, ceil(measured.height) + 3) + 8))
+            let x = preferences.position == .topRight ? bounds.maxX - width - 10 : bounds.minX + 10
+            let y = preferences.position == .bottomLeft ? bounds.minY + 10 : bounds.maxY - size.height - 10
+            anchorOffset = CGPoint(x: x - frame.minX, y: y - frame.minY)
+        }
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.alignment = label.alignment
+        paragraph.lineBreakMode = label.lineBreakMode
+        let value = NSMutableAttributedString(string: text, attributes: [
+            .font: font, .foregroundColor: label.textColor ?? NSColor.labelColor, .paragraphStyle: paragraph
+        ])
+        if preferences.highlights {
+            for part in text.components(separatedBy: " · ") {
+                let low = part.contains("fps") && (Double(part.prefix { $0 != " " }) ?? 30) < 23
+                guard part.hasPrefix("HDR") || low || part.contains("VFR") else { continue }
+                let color: NSColor = part.hasPrefix("HDR") ? .systemTeal : .systemOrange
+                value.addAttribute(.foregroundColor, value: color, range: (text as NSString).range(of: part))
+            }
+        }
+        label.attributedStringValue = value
+        let padding: CGFloat = placement == .previewContent ? 8 : 0
+        label.frame = NSRect(origin: .zero, size: size).insetBy(dx: padding, dy: padding / 2)
+        panel.setFrame(CGRect(x: frame.minX + anchorOffset.x, y: frame.minY + anchorOffset.y,
+                              width: size.width, height: size.height), display: true)
         panel.orderFrontRegardless()
         isVisible = true
     }
 
-    func reanchor(
-        afterSystemFileName fileName: String,
-        anchor: QuickLookOverlayAnchor?,
-        within quickLookFrame: CGRect
-    ) {
+    func reposition(within frame: CGRect) {
         guard isVisible else { return }
-        updateAnchor(
-            afterSystemFileName: fileName,
-            anchor: anchor,
-            within: quickLookFrame
-        )
-        updateFrame(within: quickLookFrame)
-    }
-
-    func reposition(within quickLookFrame: CGRect) {
-        guard isVisible else { return }
-        updateFrame(within: quickLookFrame)
+        panel.setFrameOrigin(CGPoint(x: frame.minX + anchorOffset.x, y: frame.minY + anchorOffset.y))
     }
 
     func hide() {
         guard isVisible else { return }
         panel.orderOut(nil)
         isVisible = false
-    }
-
-    private func updateAnchor(
-        afterSystemFileName fileName: String,
-        anchor: QuickLookOverlayAnchor?,
-        within quickLookFrame: CGRect
-    ) {
-        let textWidth = measuredTextWidth
-        if let anchor,
-           anchor.fileNameFrame.maxX + 8 + textWidth <= anchor.titleRightBoundary - 8 {
-            placement = .titleBar
-            applyTitleBarAppearance()
-            anchorOffset = CGPoint(
-                x: anchor.fileNameFrame.maxX - quickLookFrame.minX + 8,
-                y: anchor.fileNameFrame.midY - quickLookFrame.minY
-            )
-            return
-        }
-
-        if let contentFrame = anchor?.contentFrame {
-            placement = .previewContent
-            applyPreviewContentAppearance()
-            anchorOffset = CGPoint(
-                x: contentFrame.minX - quickLookFrame.minX + 10,
-                y: contentFrame.maxY - quickLookFrame.minY - 10
-            )
-            return
-        }
-
-        // AX 偶尔会短暂缺少文件名元素，使用系统标题的居中布局作为兜底。
-        placement = .titleBar
-        applyTitleBarAppearance()
-        let estimatedFileNameWidth = ceil(
-            (fileName as NSString).size(
-                withAttributes: [.font: systemTitleFont]
-            ).width
-        )
-        anchorOffset = CGPoint(
-            x: quickLookFrame.width / 2 + estimatedFileNameWidth / 2 + 8,
-            y: quickLookFrame.height - 18
-        )
-    }
-
-    private func updateFrame(within quickLookFrame: CGRect) {
-        let horizontalPadding: CGFloat = placement == .previewContent ? 8 : 0
-        let verticalPadding: CGFloat = placement == .previewContent ? 4 : 0
-        let width = max(1, measuredTextWidth + horizontalPadding * 2)
-        let textHeight = max(18, ceil(measuredTextSize.height))
-        let height = textHeight + verticalPadding * 2
-
-        let origin: CGPoint
-        switch placement {
-        case .titleBar:
-            origin = CGPoint(
-                x: quickLookFrame.minX + anchorOffset.x,
-                y: quickLookFrame.minY + anchorOffset.y - height / 2
-            )
-        case .previewContent:
-            origin = CGPoint(
-                x: quickLookFrame.minX + anchorOffset.x,
-                y: quickLookFrame.minY + anchorOffset.y - height
-            )
-        }
-
-        panel.setFrame(
-            CGRect(origin: origin, size: CGSize(width: width, height: height)),
-            display: true
-        )
-    }
-
-    private var measuredTextSize: CGSize {
-        (label.stringValue as NSString).size(
-            withAttributes: [.font: label.font as Any]
-        )
-    }
-
-    private var measuredTextWidth: CGFloat {
-        max(1, ceil(measuredTextSize.width) + 1)
     }
 
     private func applyTitleBarAppearance() {

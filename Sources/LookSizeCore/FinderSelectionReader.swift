@@ -34,6 +34,7 @@ public final class FinderSelectionReader {
         }
 
         let appElement = AXUIElementCreateApplication(finder.processIdentifier)
+        AXUIElementSetMessagingTimeout(appElement, 0.25)
         let focusedWindow = copyElementAttribute(
             appElement,
             kAXFocusedWindowAttribute as CFString
@@ -85,11 +86,14 @@ public final class FinderSelectionReader {
 
         // Quick Look 打开后 Finder 的 AXFocusedWindow 会切换到预览窗口，
         // 且标准 Finder 窗口不公开完整目录 URL，因此用 Apple Event 读取 selection 兜底。
-        return readSelectedFileURLsUsingAppleScript()
+        return []
     }
 
-    private static func readSelectedFileURLsUsingAppleScript() -> [URL] {
+    // 仅在主线程、已获授权且预览可见时调用，避免启动或浏览目录时触发授权弹窗。
+    @MainActor
+    public static func automationSelection() -> [URL] {
         let source = """
+        with timeout of 1 second
         tell application "Finder"
             set selectedItems to selection
             set selectedPaths to {}
@@ -100,14 +104,15 @@ public final class FinderSelectionReader {
             end repeat
             return selectedPaths
         end tell
+        end timeout
         """
 
         guard let script = NSAppleScript(source: source) else { return [] }
         var errorInfo: NSDictionary?
         let descriptor = script.executeAndReturnError(&errorInfo)
         if let errorInfo {
-            let message = errorInfo[NSAppleScript.errorMessage] as? String ?? "未知错误"
-            logger.error("读取 Finder selection 失败：\(message, privacy: .public)")
+            let code = errorInfo[NSAppleScript.errorNumber] as? Int ?? 0
+            logger.error("读取 Finder selection 失败：\(code)")
             return []
         }
 

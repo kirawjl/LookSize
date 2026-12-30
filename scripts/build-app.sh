@@ -7,13 +7,15 @@ cd "$ROOT_DIR"
 CONFIGURATION="${CONFIGURATION:-release}"
 UNIVERSAL="${UNIVERSAL:-0}"
 SIGN_IDENTITY="${SIGN_IDENTITY:--}"
-APP_DIR="$ROOT_DIR/dist/LookSize.app"
+mkdir -p "$ROOT_DIR/dist"
+WORK="$(mktemp -d "$ROOT_DIR/dist/.build.XXXXXX")"
+trap 'rm -rf "$WORK"' EXIT
+APP_DIR="$WORK/LookSize.app"
 CONTENTS_DIR="$APP_DIR/Contents"
 MACOS_DIR="$CONTENTS_DIR/MacOS"
 RESOURCES_DIR="$CONTENTS_DIR/Resources"
-CLI_DIR="$ROOT_DIR/dist/bin"
+CLI_DIR="$WORK/bin"
 
-rm -rf "$APP_DIR"
 mkdir -p "$MACOS_DIR" "$RESOURCES_DIR" "$CLI_DIR"
 
 if [ "$UNIVERSAL" = "1" ]; then
@@ -77,8 +79,23 @@ install -m 644 "$ROOT_DIR/Resources/Info.plist" "$CONTENTS_DIR/Info.plist"
 install -m 644 "$ROOT_DIR/Resources/AppIcon.icns" "$RESOURCES_DIR/AppIcon.icns"
 
 plutil -lint "$CONTENTS_DIR/Info.plist" >/dev/null
-codesign --force --deep --sign "$SIGN_IDENTITY" "$APP_DIR" >/dev/null
-codesign --verify --deep --strict "$APP_DIR"
+SIGN_IDENTITY="$SIGN_IDENTITY" "$ROOT_DIR/scripts/sign-app.sh" "$APP_DIR"
+
+# 只在新包验证成功后替换上一次构建，保留旧版以便回退。
+if [ -e "$ROOT_DIR/dist/LookSize.app" ]; then
+    PREVIOUS="$(mktemp -d "$ROOT_DIR/dist/previous.XXXXXX")"
+    mv "$ROOT_DIR/dist/LookSize.app" "$PREVIOUS/"
+    if [ -e "$ROOT_DIR/dist/bin/looksize-inspect" ]; then
+        mkdir -p "$PREVIOUS/bin"
+        mv "$ROOT_DIR/dist/bin/looksize-inspect" "$PREVIOUS/bin/"
+    fi
+fi
+mv "$APP_DIR" "$ROOT_DIR/dist/"
+mkdir -p "$ROOT_DIR/dist/bin"
+mv "$CLI_DIR/looksize-inspect" "$ROOT_DIR/dist/bin/"
+APP_DIR="$ROOT_DIR/dist/LookSize.app"
+MACOS_DIR="$APP_DIR/Contents/MacOS"
+CLI_DIR="$ROOT_DIR/dist/bin"
 
 printf '\n构建完成：\n  App: %s\n  CLI: %s\n' "$APP_DIR" "$CLI_DIR/looksize-inspect"
 file "$MACOS_DIR/LookSize"

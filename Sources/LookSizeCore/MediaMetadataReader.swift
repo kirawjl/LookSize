@@ -18,39 +18,50 @@ public struct MediaMetadataReader: Sendable {
 
     public init() {}
 
-    public static func supports(_ url: URL) -> Bool {
-        let fileExtension = url.pathExtension.lowercased()
-        if imageExtensions.contains(fileExtension) || videoExtensions.contains(fileExtension) {
-            return true
-        }
+    public static var ffprobeURL: URL? { FFProbe.executableURL() }
 
-        guard let type = UTType(filenameExtension: fileExtension) else { return false }
-        return type.conforms(to: .image)
-            || type.conforms(to: .movie)
-            || type.conforms(to: .audiovisualContent)
+    public static func supports(_ url: URL) -> Bool {
+        let ext = url.pathExtension.lowercased()
+        if imageExtensions.contains(ext) || videoExtensions.contains(ext) { return true }
+        guard let type = UTType(filenameExtension: ext) else { return false }
+        return type.conforms(to: .image) || type.conforms(to: .movie) || type.conforms(to: .video)
     }
 
     public func metadata(for url: URL) async -> MediaDisplayMetadata? {
-        let fileExtension = url.pathExtension.lowercased()
-        let type = UTType(filenameExtension: fileExtension)
-
-        if Self.imageExtensions.contains(fileExtension) || type?.conforms(to: .image) == true {
-            return Self.imageMetadata(for: url)
-        }
-
-        if Self.videoExtensions.contains(fileExtension)
-            || type?.conforms(to: .movie) == true
-            || type?.conforms(to: .audiovisualContent) == true {
-            if let ffprobeMetadata = await Task.detached(
-                priority: .userInitiated,
-                operation: { Self.ffprobeMetadata(for: url) }
-            ).value {
-                return ffprobeMetadata
+        guard !Task.isCancelled, Self.supports(url) else { return nil }
+        let ext = url.pathExtension.lowercased()
+        var result: MediaDisplayMetadata?
+        if Self.imageExtensions.contains(ext) || UTType(filenameExtension: ext)?.conforms(to: .image) == true {
+            result = Self.imageMetadata(for: url)
+        } else {
+            result = await FFProbe().read(url)
+            if result == nil, !Task.isCancelled {
+                result = await Self.avFoundationMetadata(for: url)
             }
-            return await Self.avFoundationMetadata(for: url)
         }
+        guard !Task.isCancelled else { return nil }
+        result?.fileSize = (try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize.map(Int64.init)
+        return result
+    }
 
-        return nil
+    static func codecName(_ name: String?) -> String? {
+        switch name?.lowercased() {
+        case "avc1", "avc3", "h264": return "H.264"
+        case "hvc1", "hev1", "hevc": return "HEVC"
+        case "apcn", "apch", "apcs", "apco", "ap4h", "ap4x", "prores": return "ProRes"
+        case "av01": return "AV1"
+        case "vp09": return "VP9"
+        default: return name?.uppercased()
+        }
+    }
+
+    static func colorName(_ transfer: String?, space: String? = nil) -> String? {
+        switch transfer {
+        case "arib-std-b67", "ITU_R_2100_HLG": return "HDR HLG"
+        case "smpte2084", "SMPTE_ST_2084_PQ": return "HDR PQ"
+        case "bt709", "ITU_R_709_2": return "Rec.709"
+        default: return space == "bt709" ? "Rec.709" : nil
+        }
     }
 
     private static func imageMetadata(for url: URL) -> MediaDisplayMetadata? {
@@ -70,7 +81,12 @@ public struct MediaMetadataReader: Sendable {
             swap(&width, &height)
         }
 
-        return MediaDisplayMetadata(kind: .image, width: width, height: height)
+        return MediaDisplayMetadata(
+            kind: .image, width: width, height: height,
+            codec: CGImageSourceGetType(source).flatMap { UTType($0 as String)?.preferredFilenameExtension?.uppercased() },
+            bitDepth: integerValue(properties[kCGImagePropertyDepth]),
+            color: properties[kCGImagePropertyProfileName] as? String
+        )
     }
 
     private static func avFoundationMetadata(for url: URL) async -> MediaDisplayMetadata? {
@@ -97,107 +113,20 @@ public struct MediaMetadataReader: Sendable {
             value.isFinite && value > 0 ? value : nil
         }
 
+        let duration = try? await asset.load(.duration)
+        let format = try? await videoTrack.load(.formatDescriptions).first
+        let codec = format.flatMap { description -> String? in
+            var code = CMFormatDescriptionGetMediaSubType(description).bigEndian
+            return withUnsafeBytes(of: &code) { String(bytes: $0, encoding: .ascii) }
+        }
+        let extensions = format.flatMap { CMFormatDescriptionGetExtensions($0) as NSDictionary? }
+        let transfer = extensions?[kCMFormatDescriptionExtension_TransferFunction] as? String
+        let depth = (extensions?[kCMFormatDescriptionExtension_BitsPerComponent] as? NSNumber)?.intValue
         return MediaDisplayMetadata(
-            kind: .video,
-            width: width,
-            height: height,
-            frameRate: validFrameRate
+            kind: .video, width: width, height: height, frameRate: validFrameRate,
+            codec: codecName(codec), bitDepth: depth, color: colorName(transfer),
+            duration: duration?.seconds
         )
-    }
-
-    private static func ffprobeMetadata(for url: URL) -> MediaDisplayMetadata? {
-        guard let executableURL = ffprobeExecutableURL() else { return nil }
-
-        let process = Process()
-        process.executableURL = executableURL
-        process.arguments = [
-            "-v", "error",
-            "-select_streams", "v:0",
-            "-show_entries",
-            "stream=width,height,avg_frame_rate,r_frame_rate:stream_tags=rotate:stream_side_data=rotation",
-            "-of", "json",
-            url.path
-        ]
-
-        let standardOutput = Pipe()
-        let standardError = Pipe()
-        process.standardOutput = standardOutput
-        process.standardError = standardError
-
-        let completion = DispatchSemaphore(value: 0)
-        process.terminationHandler = { _ in completion.signal() }
-
-        do {
-            try process.run()
-        } catch {
-            return nil
-        }
-
-        if completion.wait(timeout: .now() + 1.8) == .timedOut {
-            process.terminate()
-            _ = completion.wait(timeout: .now() + 0.2)
-            return nil
-        }
-
-        guard process.terminationStatus == 0 else { return nil }
-        let data = standardOutput.fileHandleForReading.readDataToEndOfFile()
-
-        guard let output = try? JSONDecoder().decode(FFProbeOutput.self, from: data),
-              let stream = output.streams.first,
-              var width = stream.width,
-              var height = stream.height,
-              width > 0,
-              height > 0 else {
-            return nil
-        }
-
-        let tagRotation: Double? = stream.tags.flatMap { tags in
-            tags["rotate"].flatMap(Double.init)
-        }
-        let sideDataRotation: Double? = stream.sideDataList?
-            .compactMap { $0.rotation }
-            .first
-        let rotation = tagRotation ?? sideDataRotation ?? 0
-        let normalizedRotation = abs(Int(rotation.rounded())) % 180
-        if normalizedRotation == 90 {
-            swap(&width, &height)
-        }
-
-        let averageFrameRate = MetadataFormatting.parseRational(stream.averageFrameRate)
-        let realFrameRate = MetadataFormatting.parseRational(stream.realFrameRate)
-        let frameRate = averageFrameRate ?? realFrameRate
-
-        var isVariableFrameRate = false
-        if let averageFrameRate, let realFrameRate {
-            let differenceRatio = abs(averageFrameRate - realFrameRate) / max(averageFrameRate, 1)
-            // 仅在差异明显时标记 VFR，避免把 29.97/30 的正常时间基误判为可变帧率。
-            isVariableFrameRate = differenceRatio > 0.02
-        }
-
-        return MediaDisplayMetadata(
-            kind: .video,
-            width: width,
-            height: height,
-            frameRate: frameRate,
-            isVariableFrameRate: isVariableFrameRate
-        )
-    }
-
-    private static func ffprobeExecutableURL() -> URL? {
-        var candidates: [String] = []
-        if let configuredPath = ProcessInfo.processInfo.environment["LOOKSIZE_FFPROBE"],
-           !configuredPath.isEmpty {
-            candidates.append(configuredPath)
-        }
-
-        candidates.append(contentsOf: [
-            "/opt/homebrew/bin/ffprobe",
-            "/usr/local/bin/ffprobe",
-            "/usr/bin/ffprobe"
-        ])
-
-        return candidates.first(where: FileManager.default.isExecutableFile(atPath:))
-            .map(URL.init(fileURLWithPath:))
     }
 
     private static func integerValue(_ value: Any?) -> Int? {
@@ -209,30 +138,4 @@ public struct MediaMetadataReader: Sendable {
         }
         return nil
     }
-}
-
-private struct FFProbeOutput: Decodable {
-    let streams: [FFProbeStream]
-}
-
-private struct FFProbeStream: Decodable {
-    let width: Int?
-    let height: Int?
-    let averageFrameRate: String?
-    let realFrameRate: String?
-    let tags: [String: String]?
-    let sideDataList: [FFProbeSideData]?
-
-    enum CodingKeys: String, CodingKey {
-        case width
-        case height
-        case averageFrameRate = "avg_frame_rate"
-        case realFrameRate = "r_frame_rate"
-        case tags
-        case sideDataList = "side_data_list"
-    }
-}
-
-private struct FFProbeSideData: Decodable {
-    let rotation: Double?
 }

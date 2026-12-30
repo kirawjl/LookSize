@@ -20,17 +20,18 @@ if arguments == ["--quicklook-window"] {
     exit(0)
 }
 
-guard arguments.count == 1 else {
+let detailed = arguments.count == 2 && arguments.first == "--details"
+guard arguments.count == 1 || detailed else {
     fputs(
         "用法：\n"
-            + "  looksize-inspect /path/to/image-or-video\n"
+            + "  looksize-inspect [--details] /path/to/image-or-video\n"
             + "  looksize-inspect --quicklook-window\n",
         stderr
     )
     exit(64)
 }
 
-let url = URL(fileURLWithPath: arguments[0]).standardizedFileURL
+let url = URL(fileURLWithPath: arguments[detailed ? 1 : 0]).standardizedFileURL
 guard FileManager.default.fileExists(atPath: url.path) else {
     fputs("文件不存在：\(url.path)\n", stderr)
     exit(66)
@@ -48,7 +49,8 @@ Task {
         exit(1)
     }
 
-    print(MetadataFormatting.title(fileName: url.lastPathComponent, metadata: metadata))
+    let fields = detailed ? DisplayPreset.detailed.fields : DisplayPreset.simple.fields
+    print(url.lastPathComponent + " · " + MetadataFormatting.overlayText(metadata: metadata, fields: fields))
     exit(0)
 }
 
